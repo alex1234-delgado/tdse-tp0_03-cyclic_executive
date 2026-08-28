@@ -1,0 +1,37 @@
+### Funcionamiento de los Archivos
+
+* **`logger.h`**: Este archivo de cabecera define las macros utilizadas para el registro de mensajes (logging) en el sistema. Su característica más importante es la definición de la macro `LOGGER_INFO(...)`, la cual ejecuta tres pasos críticos: primero, deshabilita globalmente las interrupciones mediante la instrucción en ensamblador `__asm("CPSID i")`; segundo, formatea el texto y llama a la función de impresión; y tercero, vuelve a habilitar las interrupciones con `__asm("CPSIE i")`.
+
+
+* **`logger.c`**: Contiene la implementación concreta de la función de escritura de los logs (`logger_log_print_`). Como el sistema está configurado para usar *semihosting* (`LOGGER_CONFIG_USE_SEMIHOSTING` en 1), esta función delega la salida a `printf(msg)` y `fflush(stdout)`. El semihosting es un mecanismo donde el microcontrolador detiene su ejecución normal para transferir los datos de texto directamente a la consola del entorno de depuración (debugger) en la PC anfitriona, lo cual es un proceso computacionalmente muy lento y bloqueante.
+
+
+* **`app.c`**: Es el gestor del planificador de tareas (ejecutivo cíclico). Inicializa el sistema de tiempos, inicializa las tareas, y luego en `app_update()` las ejecuta secuencialmente calculando el tiempo de ejecución (LET), el peor caso (WCET) y el tiempo total del ciclo (`g_app_runtime_us`).
+
+
+
+### Impacto de usar `LOGGER_INFO()` en las Variables del Sistema
+
+Si se utiliza la macro `LOGGER_INFO()` dentro del flujo de la aplicación (por ejemplo, dentro de las tareas llamadas en `app_update()`), el comportamiento asíncrono y de medición temporal del sistema sufrirá un impacto severo debido a la deshabilitación de interrupciones combinada con el retraso del *semihosting*.
+
+**1. Impacto en `g_app_tick_cnt**`
+
+* **Efecto:** Pérdida de "ticks" y desincronización temporal.
+* **Explicación:** Debido a que `LOGGER_INFO()` ejecuta un `__asm("CPSID i")`, las interrupciones quedan completamente bloqueadas mientras se procesa el log. El formateo de cadenas y la transferencia por *semihosting* a través de `printf` consume gran cantidad de tiempo (frecuentemente decenas de milisegundos). Durante ese largo lapso, el hardware del SysTick seguirá desbordándose (típicamente cada 1 milisegundo), pero el procesador ignorará la solicitud de interrupción. Cuando finalmente la macro rehabilita las interrupciones (`CPSIE i`), el sistema solo atenderá una única interrupción pendiente, sin importar cuántos milisegundos reales hayan pasado. Por ende, `g_app_tick_cnt` incrementará a un ritmo mucho menor al tiempo real transcurrido, rompiendo la base de tiempo del sistema operativo.
+
+
+
+**2. Impacto en `g_app_runtime_us**`
+
+* **Efecto:** Incremento drástico y falso en la carga del procesador.
+* **Explicación:** Esta variable acumula el tiempo (en microsegundos) de todas las tareas ejecutadas en una iteración del bucle `app_update()`. Si una de las tareas hace uso de `LOGGER_INFO()`, el tiempo que el microcontrolador pasa "congelado" comunicándose con el debugger para imprimir el mensaje formará parte del tiempo de ejecución medido por `cycle_counter_get_time_us()`. Esto causará que `g_app_runtime_us` experimente un pico gigantesco, reflejando un altísimo tiempo de procesamiento que no pertenece a la lógica útil del código de la tarea, sino a la latencia de la consola de depuración.
+
+
+
+**3. Impacto en `task_dta_list[index].WCET**`
+
+* **Unidad de medida:** Microsegundos (µs).
+
+
+* **Efecto:** Contaminación irreversible de la métrica de peor caso.
+* **Explicación:** El *Worst-Case Execution Time* se actualiza únicamente si el tiempo de la ejecución actual (`LET`) es mayor al tiempo histórico más alto registrado. Dado que el uso de `LOGGER_INFO()` introduce un retardo bloqueante masivo, el `LET` de esa iteración será inusualmente alto. Esta condición forzará a que la variable `WCET` sobrescriba su valor con este enorme retraso de depuración. Como consecuencia, el `WCET` quedará manchado de forma permanente y ya no servirá para evaluar analíticamente cuál es el requerimiento de cómputo real y puro del algoritmo de la tarea.

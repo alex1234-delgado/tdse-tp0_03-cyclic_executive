@@ -1,0 +1,47 @@
+A continuación se detalla el funcionamiento de cada uno de los archivos solicitados, los cuales actúan como capas de abstracción de hardware, temporización y medición de rendimiento para el sistema embebido.
+
+### Archivo `board.h`
+
+Este archivo funciona como una Capa de Abstracción de Hardware (HAL) o un Paquete de Soporte de Placa (BSP) muy simplificado. Su objetivo principal es independizar la lógica de la aplicación del hardware específico sobre el cual se está ejecutando.
+
+* **Selección de hardware**: Define identificadores numéricos para múltiples placas de desarrollo STM32 (como Nucleo y Discovery). En el código, la placa activa se establece actualmente mediante la macro `#define BOARD (NUCLEO_F103RC)`.
+
+
+* **Mapeo de pines (GPIO)**: Dependiendo de la placa seleccionada, el archivo utiliza directivas de preprocesador (`#if`) para mapear nombres genéricos (como `BTN_A_PIN` o `LED_A_PIN`) a los pines y puertos físicos reales del microcontrolador (por ejemplo, `B1_Pin` y `LD2_Pin` para la placa NUCLEO_F103RC).
+
+
+* **Abstracción de niveles lógicos**: Define macros para los estados de los componentes, como `BTN_A_PRESSED`, `BTN_A_HOVER`, `LED_A_ON` y `LED_A_OFF`. Esto es crucial porque en algunas placas encender un LED o presionar un botón requiere un nivel lógico bajo (`GPIO_PIN_RESET`) y en otras un nivel lógico alto (`GPIO_PIN_SET`). Así, la aplicación principal puede simplemente usar `LED_A_ON` sin preocuparse por la electrónica subyacente.
+
+
+* **Macros auxiliares**: Define una macro básica `ZERO` con el valor `(0)`.
+
+
+
+### Archivo `dwt.h`
+
+Este archivo de cabecera implementa funciones en línea (*inline*) para interactuar con la unidad DWT (Data Watchpoint and Trace), un periférico interno de los núcleos ARM Cortex diseñado para depuración y medición de rendimiento (profiling).
+
+* **Inicialización y control**: Proporciona la función `cycle_counter_init()`, la cual habilita el hardware DWT a través del registro `CoreDebug->DEMCR`, reinicia el contador de ciclos (`DWT->CYCCNT = 0`) y arranca el conteo modificando el registro de control. También incluye funciones para habilitar (`cycle_counter_enable`), deshabilitar (`cycle_counter_disable`) y poner a cero el contador (`cycle_counter_reset`).
+
+
+* **Lectura de alto rendimiento**: La unidad DWT cuenta los ciclos de reloj exactos de la CPU. La función `cycle_counter_get()` devuelve este valor crudo directamente desde el registro `DWT->CYCCNT`.
+
+
+* **Conversión a tiempo real**: Incluye la función `cycle_counter_get_time_us()`, que toma la cantidad de ciclos contados y los divide por un factor calculado a partir de la velocidad del reloj del sistema (`SystemCoreClock / 1000000`). Esto permite traducir los ciclos de reloj de la CPU a un tiempo de ejecución medido en microsegundos (µs) exactos.
+
+
+
+### Archivo `systick.c`
+
+Este archivo provee funciones de temporización basadas en el temporizador del sistema (SysTick).
+
+* **Retardo bloqueante preciso**: Su única función, `systick_delay_us(uint32_t delay_us)`, implementa un retardo (delay) bloqueante cuya unidad de medida son los microsegundos. Si se solicita un retardo de 0, la función retorna inmediatamente.
+
+
+* **Mecanismo de funcionamiento**: Lee el valor inicial del contador del SysTick desde el registro de hardware `SysTick->VAL`. Luego, calcula cuántos decrementos del reloj (ticks) son necesarios para cumplir el tiempo solicitado usando la fórmula `delay_us * (SystemCoreClock / 1000000UL)`.
+
+
+* **Gestión del desbordamiento (Wrap-around)**: La función entra en un bucle infinito `while(1)` sondeando continuamente el registro `SysTick->VAL`. Dado que el SysTick es un contador descendente que al llegar a cero se recarga automáticamente con el valor del registro `SysTick->LOAD`, el código detecta este reinicio. Si el valor actual es mayor al valor inicial (indicando que hubo un reinicio), compensa la diferencia matemáticamente sumando el valor de recarga (`SysTick->LOAD`).
+
+
+* **Salida**: Una vez que la diferencia de tiempo calculada (`elapsed`) alcanza o supera el tiempo objetivo (`target`), se ejecuta un `break` para romper el bucle infinito y finalizar la pausa.

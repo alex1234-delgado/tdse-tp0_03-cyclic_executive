@@ -1,0 +1,58 @@
+El código fuente proporcionado implementa un sistema embebido de tipo *bare-metal* estructurado como un ejecutivo cíclico (planificador de tareas) accionado por eventos (Event-Triggered System). El sistema basa su temporización en el temporizador del sistema (SysTick) para ejecutar periódicamente un conjunto de tareas y medir su rendimiento temporal.
+
+### Funcionamiento de los Archivos
+
+* **`main.c`**: Es el punto de entrada del programa. Configura el microcontrolador (reloj, GPIO, USART) y llama a `app_init()` para inicializar la aplicación. Posteriormente, entra en un bucle infinito `while(1)` donde invoca continuamente a `app_update()` para procesar la lógica principal.
+
+
+* **`stm32f1xx_it.c`**: Contiene las rutinas de servicio de interrupción (ISR). Destaca el manejador `SysTick_Handler(void)` que es llamado periódicamente por el hardware y deriva la ejecución a las callbacks del sistema operativo o abstracción de hardware (`HAL_SYSTICK_IRQHandler()`).
+
+
+* **`app_it.c`**: Gestiona las interrupciones a nivel de aplicación. Implementa `HAL_SYSTICK_Callback()`, la cual incrementa la variable `g_app_tick_cnt` cada vez que ocurre un "tick" del sistema (típicamente cada 1 milisegundo).
+
+
+* **`app.c`**: Es el núcleo del planificador. Mantiene un registro de las tareas a ejecutar (`task_cfg_list`) y sus métricas de rendimiento (`task_dta_list`). Inicializa las tareas y evalúa cuándo deben ejecutarse verificando los ticks del sistema, encargándose además de medir el tiempo consumido por cada una en microsegundos.
+
+
+* **`task_a.c`** y **`task_b.c`**: Contienen la implementación de las tareas individuales. `task_a` actúa como código bloqueante o que consume tiempo mediante retardos (`HAL_Delay`) o bucles iterativos dependiendo de los macros de prueba. Por su parte, `task_b.c` implementa lógica no bloqueante utilizando máquinas de estado basadas en el tiempo transcurrido (`HAL_GetTick()`).
+
+
+
+### Evolución de las Variables Principales
+
+La evolución de estas variables refleja el ciclo de vida de la ejecución desde el arranque en `app_init()` (ubicado en `app.c`) hasta las iteraciones continuas de `app_update()`.
+
+**1. `g_app_tick_cnt**`
+
+* **Inicio (`app_init()`)**: Se llama a `app_it_init()` donde esta variable se inicializa en `0` (cero) con las interrupciones momentáneamente deshabilitadas para protección.
+
+
+* **Evolución**: La variable aumenta de manera asíncrona en 1 cada vez que se dispara la interrupción del SysTick (`HAL_SYSTICK_Callback()`).
+
+
+* **Bucle principal (`app_update()`)**: El planificador verifica si `g_app_tick_cnt` es mayor a 0. Si lo es, decrementa la variable en 1 y habilita la bandera `b_time_update_required` para proceder a ejecutar las tareas. Esta variable actúa funcionalmente como un semáforo contador que indica cuántos "ticks" están pendientes de procesar.
+
+
+
+**2. `g_app_runtime_us**`
+
+* **Inicio (`app_init()`)**: La variable no recibe una inicialización explícita en esta función de arranque.
+* **Bucle principal (`app_update()`)**: Cada vez que se procesa un tick pendiente (el bucle de tareas entra en ejecución), `g_app_runtime_us` se reinicia a `0`.
+
+
+* **Evolución**: A medida que el bucle itera sobre la lista de tareas (`TASK_QTY`), se acumula el tiempo que toma cada tarea (`LET` - Last Execution Time) sumándolo a `g_app_runtime_us`. Al finalizar el ciclo `for`, esta variable contiene el tiempo de ejecución total acumulado (en microsegundos) utilizado por todas las tareas en esa iteración.
+
+
+
+**3. `task_dta_list[index].WCET` (Worst-Case Execution Time)**
+
+* **Unidad de medida**: Microsegundos (µs).
+
+
+* **Inicio (`app_init()`)**: Al recorrer el arreglo de tareas para su inicialización, se asigna el valor macro `TASK_X_WCET_INI` a cada índice, que corresponde a `0` (cero).
+
+
+* **Bucle principal (`app_update()`)**: Por cada tarea ejecutada, se resetea un contador de ciclos de hardware (`cycle_counter_reset()`) y al finalizar la tarea se captura el tiempo consumido en la variable `LET` (`cycle_counter_get_time_us()`).
+
+
+* **Evolución**: Inmediatamente después de obtener el tiempo de ejecución actual (`LET`), se evalúa mediante una condición `if (task_dta_list[index].WCET < task_dta_list[index].LET)`. Si el tiempo de la iteración actual fue mayor que el peor caso histórico registrado, la variable `WCET` se actualiza con el nuevo valor de `LET`. Su valor solo crece, manteniendo siempre el pico máximo de tiempo computacional que requirió la tarea en toda la historia de ejecución.
